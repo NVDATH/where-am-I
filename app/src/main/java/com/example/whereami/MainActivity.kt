@@ -2,6 +2,7 @@ package com.example.whereami
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
@@ -33,8 +34,14 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -56,15 +63,25 @@ fun WhereAmIScreen() {
 
     var statusText by remember { mutableStateOf("กำลังเตรียมค้นหาตำแหน่ง...") }
     var isLoading by remember { mutableStateOf(false) }
+    var autoCloseJob by remember { mutableStateOf<Job?>(null) }
 
-    fun speakOut(message: String) {
+    fun speakOut(message: String, autoCloseAfter: Boolean = false) {
         statusText = message
         view.announceForAccessibility(message)
+
+        autoCloseJob?.cancel()
+        if (autoCloseAfter) {
+            autoCloseJob = coroutineScope.launch {
+                delay(8000L)
+                (context as? Activity)?.finish()
+            }
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun fetchLocation() {
         if (isLoading) return
+        autoCloseJob?.cancel()
         isLoading = true
         speakOut("กำลังค้นหาตำแหน่ง...")
 
@@ -77,17 +94,17 @@ fun WhereAmIScreen() {
         ).addOnSuccessListener { location ->
             if (location != null) {
                 coroutineScope.launch {
-                    val addressText = getAddressFromLocation(context, location.latitude, location.longitude)
+                    val resultText = buildDetailedLocationText(context, location.latitude, location.longitude)
                     isLoading = false
-                    speakOut(addressText)
+                    speakOut(resultText, autoCloseAfter = true)
                 }
             } else {
                 isLoading = false
-                speakOut("ไม่พบสัญญาณ GPS แตะหน้าจอเพื่อลองใหม่")
+                speakOut("ไม่พบสัญญาณ GPS แตะหน้าจอเพื่อลองใหม่", autoCloseAfter = false)
             }
         }.addOnFailureListener {
             isLoading = false
-            speakOut("เกิดข้อผิดพลาด แตะหน้าจอเพื่อลองใหม่")
+            speakOut("เกิดข้อผิดพลาด แตะหน้าจอเพื่อลองใหม่", autoCloseAfter = false)
         }
     }
 
@@ -149,7 +166,58 @@ fun WhereAmIScreen() {
     }
 }
 
-suspend fun getAddressFromLocation(context: Context, lat: Double, lon: Double): String {
+suspend fun buildDetailedLocationText(context: Context, lat: Double, lon: Double): String {
+    val nearbyPlace = getNearbyPlaceFromOSM(lat, lon)
+    val roadAddress = getAddressFromGeocoder(context, lat, lon)
+
+    return when {
+        nearbyPlace != null && roadAddress != null -> "คุณอยู่ใกล้ $nearbyPlace $roadAddress"
+        nearbyPlace != null -> "คุณอยู่ใกล้ $nearbyPlace"
+        roadAddress != null -> "คุณอยู่ที่ $roadAddress"
+        else -> "ไม่พบชื่อสถานที่ พิกัดคือ ละติจูด ${String.format("%.4f", lat)} ลองจิจูด ${String.format("%.4f", lon)}"
+    }
+}
+
+suspend fun getNearbyPlaceFromOSM(lat: Double, lon: Double): String? {
+    return withContext(Dispatchers.IO) {
+        try {
+            val query = """
+                [out:json][timeout:4];
+                (
+                  node(around:50,$lat,$lon)["name"];
+                  way(around:50,$lat,$lon)["name"];
+                );
+                out tags center 1;
+            """.trimIndent()
+
+            val encodedQuery = URLEncoder.encode(query, "UTF-8")
+            val apiUrl = "https://overpass-api.de/api/interpreter?data=$encodedQuery"
+
+            val connection = URL(apiUrl).openConnection() as HttpURLConnection
+            connection.connectTimeout = 4000
+            connection.readTimeout = 4000
+            connection.requestMethod = "GET"
+
+            if (connection.responseCode == 200) {
+                val responseText = connection.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(responseText)
+                val elements = json.getJSONArray("elements")
+                if (elements.length() > 0) {
+                    val tags = elements.getJSONObject(0).getJSONObject("tags")
+                    val nameTh = tags.optString("name:th", "")
+                    val nameDefault = tags.optString("name", "")
+                    val placeName = nameTh.ifEmpty { nameDefault }
+                    if (placeName.isNotEmpty()) return@withContext placeName
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+}
+
+suspend fun getAddressFromGeocoder(context: Context, lat: Double, lon: Double): String? {
     return withContext(Dispatchers.IO) {
         try {
             val geocoder = Geocoder(context, Locale("th", "TH"))
@@ -165,15 +233,15 @@ suspend fun getAddressFromLocation(context: Context, lat: Double, lon: Double): 
                 ).distinct()
 
                 if (parts.isNotEmpty()) {
-                    "คุณอยู่ที่ ${parts.joinToString(" ")}"
+                    parts.joinToString(" ")
                 } else {
-                    addr.getAddressLine(0) ?: "พิกัด $lat, $lon"
+                    addr.getAddressLine(0)
                 }
             } else {
-                "ไม่พบชื่อสถานที่ พิกัดคือ ละติจูด ${String.format("%.4f", lat)} ลองจิจูด ${String.format("%.4f", lon)}"
+                null
             }
         } catch (e: Exception) {
-            "ไม่สามารถแปลงชื่อสถานที่ได้ อาจไม่มีอินเทอร์เน็ต"
+            null
         }
     }
 }

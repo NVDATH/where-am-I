@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.whereami"
         minSdk = 30 // Wear OS 3.0+ (Xiaomi Watch 2 ใช้ Wear OS 3.5/4)
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         // บังคับสร้างเฉพาะ 32-bit (armeabi-v7a) ตามสเปก Watch 2
         ndk {
@@ -52,4 +52,7 @@ dependencies {
     
     // Google Play Services Location
     implementation("com.google.android.gms:play-services-location:21.1.0")
+
+    // Wear OS Complication (สำหรับวางปุ่มลัดบนหน้าปัดนาฬิกา)
+    implementation("androidx.wear.watchface:watchface-complications-data-source-ktx:1.2.1")
 }
