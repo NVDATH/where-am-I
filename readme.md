@@ -1,6 +1,6 @@
 # Where Am I (Wear OS)
 
-An accessible, single-tap location announcement app built specifically for Wear OS (tested on **Xiaomi Watch 2**) designed for blind and visually impaired users relying on **TalkBack**. 
+An accessible, single-tap location announcement app for Wear OS and Android phone (tested on **Xiaomi Watch 2**) designed for blind and visually impaired users relying on **TalkBack**. 
 
 Tapping the app or its watch face complication immediately fetches the current GPS coordinates, resolves nearby points of interest and street addresses in Thai, announces the location aloud via TalkBack, and automatically closes itself to conserve battery.
 
