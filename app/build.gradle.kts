@@ -14,9 +14,9 @@ android {
         versionCode = 2
         versionName = "1.1"
 
-        // บังคับสร้างเฉพาะ 32-bit (armeabi-v7a) ตามสเปก Watch 2
+        // สร้าง Universal APK รองรับทั้ง 32-bit (Watch 2) และ 64-bit (Android Mobile)
         ndk {
-            abiFilters += listOf("armeabi-v7a")
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
     }
 
