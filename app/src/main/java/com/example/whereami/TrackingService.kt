@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.media.AudioAttributes
@@ -48,6 +49,7 @@ const val PREF_ROAD = "say_road"
 const val PREF_AREA = "say_area"
 const val PREF_PROVINCE = "say_province"
 const val PREF_ACCURACY = "say_accuracy"
+const val PREF_SKIP_SAME = "skip_same"
 
 private const val CHANNEL_ID = "tracking"
 private const val NOTIFICATION_ID = 1
@@ -175,9 +177,11 @@ class TrackingService : Service() {
     }
 
     private suspend fun announce() {
+        val skipSame = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_SKIP_SAME, true)
         val location = currentLocation()
         if (location == null) {
-            if (spokenSignature != "") speak("ไม่พบสัญญาณ GPS")
+            if (!skipSame || spokenSignature != "") speak("ไม่พบสัญญาณ GPS")
             spokenSignature = ""
             spokenAt = null
             return
@@ -190,7 +194,7 @@ class TrackingService : Service() {
         val last = spokenAt
         val moved = last == null ||
             last.distanceTo(location) >= maxOf(REPEAT_MOVE_M, location.accuracy)
-        if (moved && report.signature != spokenSignature) {
+        if (!skipSame || (moved && report.signature != spokenSignature)) {
             spokenAt = location
             spokenSignature = report.signature
             speak(report.text)
@@ -218,8 +222,11 @@ class TrackingService : Service() {
         val engine = prefs.getString(PREF_ENGINE, "") ?: ""
         if (tts == null || engine != ttsEngine) createTts(engine)
         if (!ttsReady.await()) return
-        tts?.setSpeechRate(prefs.getFloat(PREF_RATE, 1f))
-        tts?.setPitch(prefs.getFloat(PREF_PITCH, 1f))
+        // The watch has no voice settings, so leave the system values alone
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH)) {
+            tts?.setSpeechRate(prefs.getFloat(PREF_RATE, 1f))
+            tts?.setPitch(prefs.getFloat(PREF_PITCH, 1f))
+        }
         audioManager.requestAudioFocus(focusRequest)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "location")
     }

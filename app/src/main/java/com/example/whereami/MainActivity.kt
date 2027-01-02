@@ -48,7 +48,7 @@ private const val MIN_CLOSE_DELAY_MS = 8_000L
 private const val CLOSE_DELAY_PER_CHAR_MS = 150L
 
 private enum class Page(val parent: Page?) {
-    MAIN(null), INTERVAL(MAIN), SETTINGS(MAIN), SPEECH(SETTINGS), VOICE(SETTINGS)
+    MAIN(null), INTERVAL(MAIN), SPEECH(MAIN), VOICE(MAIN)
 }
 
 class MainActivity : ComponentActivity() {
@@ -260,16 +260,14 @@ fun WhereAmIScreen() {
                         if (isWatch) {
                             val current = if (interval == 0) "ปิด" else "ทุก $interval นาที"
                             SettingsButton("อัปเดต: $current") { open(Page.INTERVAL) }
+                            SettingsButton("ตั้งค่า") { open(Page.SPEECH) }
                         } else {
                             IntervalPanel(interval, ::selectInterval)
+                            SettingsButton("ข้อความที่พูด") { open(Page.SPEECH) }
+                            SettingsButton("เสียง") { open(Page.VOICE) }
                         }
-                        SettingsButton("ตั้งค่า") { open(Page.SETTINGS) }
                     }
                     Page.INTERVAL -> IntervalPanel(interval, ::selectInterval)
-                    Page.SETTINGS -> {
-                        SettingsButton("ข้อความที่พูด") { open(Page.SPEECH) }
-                        SettingsButton("เสียง") { open(Page.VOICE) }
-                    }
                     Page.SPEECH -> SpeechPanel()
                     Page.VOICE -> VoicePanel()
                 }

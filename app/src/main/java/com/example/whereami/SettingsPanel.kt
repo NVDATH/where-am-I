@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -31,22 +31,34 @@ private val SELECTED_COLOR = Color(0xFF1565C0)
 fun SettingsButton(
     label: String,
     modifier: Modifier = Modifier.fillMaxWidth(),
-    description: String = label,
+    description: String? = null,
     onClick: () -> Unit
 ) {
+    // A description replaces the visible text; having both makes TalkBack read twice
+    val spoken = if (description == null) {
+        Modifier
+    } else {
+        Modifier.clearAndSetSemantics { contentDescription = description }
+    }
     Label(
         label,
         modifier
             .background(IDLE_COLOR, BUTTON_SHAPE)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description }
+            .clickable(role = Role.Button, onClick = onClick),
+        spoken
     )
 }
 
 @Composable
-private fun Label(text: String, modifier: Modifier) {
+private fun Label(text: String, modifier: Modifier, textModifier: Modifier = Modifier) {
     Box(modifier = modifier.heightIn(min = 48.dp).padding(8.dp), contentAlignment = Alignment.Center) {
-        Text(text = text, color = Color.White, fontSize = 16.sp, textAlign = TextAlign.Center)
+        Text(
+            text = text,
+            color = Color.White,
+            fontSize = 16.sp,
+            textAlign = TextAlign.Center,
+            modifier = textModifier
+        )
     }
 }
 
@@ -97,7 +109,8 @@ fun SpeechPanel() {
         PREF_AREA to "ตำบลและอำเภอ",
         PREF_PROVINCE to "จังหวัด",
         PREF_DIRECTION to "ทิศทาง",
-        PREF_ACCURACY to "เตือนตำแหน่งคลาดเคลื่อน"
+        PREF_ACCURACY to "เตือนตำแหน่งคลาดเคลื่อน",
+        PREF_SKIP_SAME to "ไม่พูดซ้ำเมื่ออยู่ที่เดิม"
     ).forEach { (key, label) ->
         var checked by remember { mutableStateOf(prefs.getBoolean(key, true)) }
         Label(

@@ -12,8 +12,8 @@ android {
         minSdk = 30 // Wear OS 3.0+ (Xiaomi Watch 2 ใช้ Wear OS 3.5/4)
         targetSdk = 34
         buildConfigField("String", "LONGDO_API_KEY", "\"${System.getenv("LONGDO_API_KEY") ?: ""}\"")
-        versionCode = 7
-        versionName = "1.6"
+        versionCode = 8
+        versionName = "1.7"
 
         // สร้าง Universal APK รองรับทั้ง 32-bit (Watch 2) และ 64-bit (Android Mobile)
         ndk {

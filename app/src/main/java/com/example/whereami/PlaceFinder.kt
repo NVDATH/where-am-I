@@ -14,7 +14,7 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val USER_AGENT = "WhereAmI/1.6 (+https://github.com/NVDATH/where-am-I)"
+private const val USER_AGENT = "WhereAmI/1.7 (+https://github.com/NVDATH/where-am-I)"
 private const val SEARCH_RADIUS_M = 50
 private const val LONGDO_RADIUS_M = 100
 private const val ACCURACY_WARNING_M = 30f
