@@ -282,7 +282,7 @@ fun WhereAmIScreen() {
             onDismissed = { page.parent?.let { open(it) } },
             backgroundKey = page.parent ?: "none",
             contentKey = page,
-            userSwipeEnabled = page != Page.MAIN
+            hasBackground = page != Page.MAIN
         ) { isBackground ->
             val shown = if (isBackground) page.parent else page
             shown?.let { PageContent(it) }
