@@ -4,10 +4,10 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.Geocoder
-import android.location.Location
 import android.location.LocationManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -15,9 +15,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -37,29 +37,15 @@ import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
-import java.util.Locale
-import kotlin.math.roundToInt
 
-private const val USER_AGENT = "WhereAmI/1.3 (+https://github.com/NVDATH/where-am-I)"
-private const val SEARCH_RADIUS_M = 50
-private const val LONGDO_RADIUS_M = 100
 private const val LOCATION_TIMEOUT_MS = 15_000L
 private const val LOCATION_MAX_AGE_MS = 10_000L
-private const val ACCURACY_WARNING_M = 30f
 private const val MIN_CLOSE_DELAY_MS = 8_000L
 private const val CLOSE_DELAY_PER_CHAR_MS = 150L
-private const val NON_POI_PENALTY_M = 20f
+private val INTERVAL_OPTIONS = listOf(0, 1, 2, 3, 5)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,12 +68,16 @@ fun WhereAmIScreen() {
     var isLoading by remember { mutableStateOf(false) }
     var autoCloseJob by remember { mutableStateOf<Job?>(null) }
 
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    var interval by remember { mutableStateOf(TrackingService.activeInterval) }
+    var announceDirection by remember { mutableStateOf(prefs.getBoolean(PREF_DIRECTION, true)) }
+
     fun speakOut(message: String, autoCloseAfter: Boolean = false) {
         statusText = message
         view.announceForAccessibility(message)
 
         autoCloseJob?.cancel()
-        if (autoCloseAfter) {
+        if (autoCloseAfter && TrackingService.activeInterval == 0) {
             // Longer messages need more time before TalkBack finishes reading
             val closeDelay = maxOf(MIN_CLOSE_DELAY_MS, message.length * CLOSE_DELAY_PER_CHAR_MS)
             autoCloseJob = scope.launch {
@@ -169,232 +159,97 @@ fun WhereAmIScreen() {
         }
     }
 
+    fun applyInterval() {
+        val intent = Intent(context, TrackingService::class.java)
+        if (interval == 0) {
+            context.stopService(intent)
+            TrackingService.activeInterval = 0
+            speakOut("ปิดการอัปเดตต่อเนื่องแล้ว")
+        } else {
+            TrackingService.activeInterval = interval
+            ContextCompat.startForegroundService(
+                context, intent.putExtra(TrackingService.EXTRA_INTERVAL, interval)
+            )
+            speakOut("อัปเดตทุก $interval นาที")
+        }
+    }
+
+    // Tracking starts even if notifications are refused; only the stop button is hidden
+    val notificationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { applyInterval() }
+
+    fun cycleInterval() {
+        autoCloseJob?.cancel()
+        val hasLocation = listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        ).any {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (!hasLocation) {
+            checkPermissionAndFetch()
+            return
+        }
+
+        interval = INTERVAL_OPTIONS[(INTERVAL_OPTIONS.indexOf(TrackingService.activeInterval) + 1) % INTERVAL_OPTIONS.size]
+        if (interval != 0 && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            applyInterval()
+        }
+    }
+
     LaunchedEffect(Unit) {
         checkPermissionAndFetch()
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClickLabel = "ค้นหาตำแหน่งใหม่",
-                role = Role.Button
-            ) {
-                checkPermissionAndFetch()
-            }
-            .padding(16.dp),
-        contentAlignment = Alignment.Center
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
             text = statusText,
             color = Color.White,
             fontSize = 18.sp,
             textAlign = TextAlign.Center,
-            modifier = Modifier.verticalScroll(rememberScrollState())
-        )
-    }
-}
-
-suspend fun buildDetailedLocationText(context: Context, location: Location): String = coroutineScope {
-    val lat = location.latitude
-    val lon = location.longitude
-    val place = async { findNearbyPlace(lat, lon) }
-    val address = async { getAddressFromGeocoder(context, lat, lon) }
-    val lookup = place.await()
-    val nearbyPlace = lookup.place
-    val roadAddress = address.await()
-
-    val text = when {
-        nearbyPlace != null && roadAddress != null -> "คุณอยู่ใกล้ $nearbyPlace $roadAddress"
-        nearbyPlace != null -> "คุณอยู่ใกล้ $nearbyPlace"
-        roadAddress != null -> "คุณอยู่ที่ $roadAddress"
-        else -> "ไม่พบชื่อสถานที่ พิกัดคือ ละติจูด ${formatCoordinate(lat)} ลองจิจูด ${formatCoordinate(lon)}"
-    }
-
-    val warning = if (location.hasAccuracy() && location.accuracy > ACCURACY_WARNING_M) {
-        " ตำแหน่งอาจคลาดเคลื่อนประมาณ ${location.accuracy.roundToInt()} เมตร"
-    } else {
-        ""
-    }
-
-    "$text$warning ${lookup.status}"
-}
-
-private fun formatCoordinate(value: Double): String = String.format(Locale.US, "%.4f", value)
-
-private data class PlaceLookup(val place: String?, val status: String)
-
-private data class Response(val body: String?, val error: String?)
-
-private suspend fun findNearbyPlace(lat: Double, lon: Double): PlaceLookup = withContext(Dispatchers.IO) {
-    val longdo = searchLongdo(lat, lon)
-    if (longdo.place != null) return@withContext longdo
-
-    val osm = searchOsm(lat, lon)
-    PlaceLookup(osm.place, "${longdo.status} ${osm.status}")
-}
-
-// Never put the URL into a message: it contains the API key
-private fun httpGet(url: String): Response {
-    return try {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        try {
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            connection.setRequestProperty("User-Agent", USER_AGENT)
-            val code = connection.responseCode
-            if (code == 200) {
-                Response(connection.inputStream.bufferedReader().use { it.readText() }, null)
-            } else {
-                Response(null, "รหัส $code")
-            }
-        } finally {
-            connection.disconnect()
-        }
-    } catch (e: Exception) {
-        Response(null, e.javaClass.simpleName)
-    }
-}
-
-private fun searchLongdo(lat: Double, lon: Double): PlaceLookup {
-    val key = BuildConfig.LONGDO_API_KEY
-    if (key.isEmpty()) return PlaceLookup(null, "Longdo ไม่มี API key")
-
-    val response = httpGet(
-        "https://api.longdo.com/POIService/json/search?lat=$lat&lon=$lon" +
-            "&span=${LONGDO_RADIUS_M}m&limit=20&locale=th&key=${URLEncoder.encode(key, "UTF-8")}"
-    )
-    val body = response.body ?: return PlaceLookup(null, "Longdo ค้นหาไม่สำเร็จ ${response.error}")
-
-    return try {
-        val json = JSONObject(body)
-        val items = json.optJSONArray("data") ?: json.optJSONArray("results")
-        if (items == null) {
-            val fields = json.keys().asSequence().joinToString(" ")
-            return PlaceLookup(null, "Longdo ตอบผิดรูปแบบ $fields")
-        }
-
-        var bestName: String? = null
-        var bestDistance = Float.MAX_VALUE
-        val result = FloatArray(1)
-        for (i in 0 until items.length()) {
-            val item = items.getJSONObject(i)
-            val name = item.optString("name")
-            if (name.isEmpty() || name.startsWith("ถนน") || name.startsWith("ซอย")) continue
-            if (!item.has("lat") || !item.has("lon")) continue
-            Location.distanceBetween(lat, lon, item.getDouble("lat"), item.getDouble("lon"), result)
-            if (result[0] < bestDistance) {
-                bestDistance = result[0]
-                bestName = name
-            }
-        }
-
-        if (bestName == null) {
-            PlaceLookup(null, "Longdo ไม่พบสถานที่")
-        } else {
-            PlaceLookup("$bestName ห่างประมาณ ${bestDistance.roundToInt()} เมตร", "ข้อมูลจาก Longdo")
-        }
-    } catch (e: Exception) {
-        PlaceLookup(null, "Longdo อ่านข้อมูลไม่ได้")
-    }
-}
-
-private fun searchOsm(lat: Double, lon: Double): PlaceLookup {
-    val query = """
-        [out:json][timeout:4];
-        node(around:$SEARCH_RADIUS_M,$lat,$lon)["name"];
-        out body 100;
-        way(around:$SEARCH_RADIUS_M,$lat,$lon)["name"];
-        out tags center 100;
-    """.trimIndent()
-
-    val response = httpGet(
-        "https://overpass-api.de/api/interpreter?data=${URLEncoder.encode(query, "UTF-8")}"
-    )
-    val body = response.body
-        ?: return PlaceLookup(null, "OpenStreetMap ค้นหาไม่สำเร็จ ${response.error}")
-
-    return try {
-        val place = pickNearestPlace(JSONObject(body), lat, lon)
-        if (place == null) {
-            PlaceLookup(null, "OpenStreetMap ไม่พบสถานที่")
-        } else {
-            PlaceLookup(place, "ข้อมูลจาก OpenStreetMap")
-        }
-    } catch (e: Exception) {
-        PlaceLookup(null, "OpenStreetMap อ่านข้อมูลไม่ได้")
-    }
-}
-
-// Overpass returns elements ordered by ID, not by distance
-private fun pickNearestPlace(json: JSONObject, lat: Double, lon: Double): String? {
-    val elements = json.getJSONArray("elements")
-    var bestName: String? = null
-    var bestDistance = 0f
-    var bestScore = Float.MAX_VALUE
-    val result = FloatArray(1)
-
-    for (i in 0 until elements.length()) {
-        val element = elements.getJSONObject(i)
-        val tags = element.optJSONObject("tags") ?: continue
-        if (!isLandmark(tags)) continue
-        val name = tags.optString("name:th").ifEmpty { tags.optString("name") }
-        if (name.isEmpty()) continue
-
-        val point = element.optJSONObject("center") ?: element
-        if (!point.has("lat") || !point.has("lon")) continue
-        Location.distanceBetween(lat, lon, point.getDouble("lat"), point.getDouble("lon"), result)
-
-        val score = result[0] + if (isPointOfInterest(tags)) 0f else NON_POI_PENALTY_M
-        if (score < bestScore) {
-            bestScore = score
-            bestDistance = result[0]
-            bestName = name
-        }
-    }
-
-    return bestName?.let { "$it ห่างประมาณ ${bestDistance.roundToInt()} เมตร" }
-}
-
-// Roads and areas are already covered by the geocoder address
-private fun isLandmark(tags: JSONObject): Boolean {
-    if (tags.optString("highway") == "bus_stop") return true
-    return listOf("highway", "boundary", "waterway", "route", "place").none { tags.has(it) }
-}
-
-private fun isPointOfInterest(tags: JSONObject): Boolean =
-    tags.optString("highway") == "bus_stop" ||
-        listOf("amenity", "shop", "tourism", "office", "leisure", "public_transport", "railway")
-            .any { tags.has(it) }
-
-suspend fun getAddressFromGeocoder(context: Context, lat: Double, lon: Double): String? {
-    return withContext(Dispatchers.IO) {
-        try {
-            val geocoder = Geocoder(context, Locale("th", "TH"))
-            @Suppress("DEPRECATION")
-            val addresses = geocoder.getFromLocation(lat, lon, 1)
-            if (!addresses.isNullOrEmpty()) {
-                val addr = addresses[0]
-                val parts = listOfNotNull(
-                    addr.thoroughfare?.takeUnless { it == "Unnamed Road" },
-                    addr.subLocality,
-                    addr.locality,
-                    addr.adminArea
-                ).distinct()
-
-                if (parts.isNotEmpty()) {
-                    parts.joinToString(" ")
-                } else {
-                    addr.getAddressLine(0)
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = "ค้นหาตำแหน่งใหม่", role = Role.Button) {
+                    checkPermissionAndFetch()
                 }
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            null
-        }
+        )
+        Text(
+            text = if (interval == 0) "อัปเดตต่อเนื่อง: ปิด" else "อัปเดตต่อเนื่อง: ทุก $interval นาที",
+            color = Color.Yellow,
+            fontSize = 16.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClickLabel = "เปลี่ยนระยะเวลา", role = Role.Button) { cycleInterval() }
+                .padding(vertical = 12.dp)
+        )
+        Text(
+            text = if (announceDirection) "☑ บอกทิศทาง" else "☐ บอกทิศทาง",
+            color = Color.Yellow,
+            fontSize = 16.sp,
+            textAlign = TextAlign.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .toggleable(value = announceDirection, role = Role.Checkbox) {
+                    autoCloseJob?.cancel()
+                    announceDirection = it
+                    prefs.edit().putBoolean(PREF_DIRECTION, it).apply()
+                }
+                .padding(vertical = 12.dp)
+        )
     }
 }

@@ -42,6 +42,10 @@ You do not need Android Studio installed locally to build this project.
 3. Select the latest **Build Wear OS APK** workflow run.
 4. Download the `WhereAmI-Universal` artifact (contains `app-release.apk`).
 
+## Continuous Updates
+
+Tap the update option to cycle through off, 1, 2, 3 and 5 minutes. While active, the app speaks with its own text-to-speech voice, also with the screen off, and does not close itself. Stop it from the same option or from the notification. Direction of travel is announced only while moving.
+
 ## Longdo API Key
 
 Add a repository secret named `LONGDO_API_KEY` under **Settings > Secrets and variables > Actions** before building. The key is embedded in the APK, so do not share the APK or keep it in a public repository.
