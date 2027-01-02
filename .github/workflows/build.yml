@@ -25,6 +25,8 @@ jobs:
           gradle-version: '8.5'
 
       - name: Build Release APK
+        env:
+          LONGDO_API_KEY: ${{ secrets.LONGDO_API_KEY }}
         run: gradle assembleRelease
 
       - name: Upload APK Artifact

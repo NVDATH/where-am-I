@@ -11,8 +11,9 @@ android {
         applicationId = "com.example.whereami"
         minSdk = 30 // Wear OS 3.0+ (Xiaomi Watch 2 ใช้ Wear OS 3.5/4)
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        buildConfigField("String", "LONGDO_API_KEY", "\"${System.getenv("LONGDO_API_KEY") ?: ""}\"")
+        versionCode = 4
+        versionName = "1.3"
 
         // สร้าง Universal APK รองรับทั้ง 32-bit (Watch 2) และ 64-bit (Android Mobile)
         ndk {
@@ -36,6 +37,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.8"
