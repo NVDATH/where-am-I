@@ -17,6 +17,9 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.google.android.gms.location.CurrentLocationRequest
@@ -36,6 +39,15 @@ import kotlin.math.roundToInt
 
 const val PREFS_NAME = "settings"
 const val PREF_DIRECTION = "announce_direction"
+const val PREF_RATE = "speech_rate"
+const val PREF_PITCH = "speech_pitch"
+const val PREF_ENGINE = "speech_engine"
+const val PREF_DISTANCE = "say_distance"
+const val PREF_SECOND = "say_second"
+const val PREF_ROAD = "say_road"
+const val PREF_AREA = "say_area"
+const val PREF_PROVINCE = "say_province"
+const val PREF_ACCURACY = "say_accuracy"
 
 private const val CHANNEL_ID = "tracking"
 private const val NOTIFICATION_ID = 1
@@ -44,6 +56,7 @@ private const val ACTION_STOP = "com.example.whereami.STOP"
 private const val FIRST_DELAY_MS = 3_000L
 private const val MOVING_SPEED_MPS = 0.7f
 private const val MIN_MOVE_M = 25f
+private const val REPEAT_MOVE_M = 30f
 private val DIRECTIONS = listOf(
     "ทิศเหนือ", "ทิศตะวันออกเฉียงเหนือ", "ทิศตะวันออก", "ทิศตะวันออกเฉียงใต้",
     "ทิศใต้", "ทิศตะวันตกเฉียงใต้", "ทิศตะวันตก", "ทิศตะวันตกเฉียงเหนือ"
@@ -52,13 +65,16 @@ private val DIRECTIONS = listOf(
 class TrackingService : Service() {
     companion object {
         const val EXTRA_INTERVAL = "interval_minutes"
-        var activeInterval = 0
+        var activeInterval by mutableStateOf(0)
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var loop: Job? = null
     private var previous: Location? = null
-    private val ttsReady = CompletableDeferred<Boolean>()
+    private var spokenAt: Location? = null
+    private var spokenSignature: String? = null
+    private var ttsReady = CompletableDeferred<Boolean>()
+    private var ttsEngine = ""
     private var tts: TextToSpeech? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private lateinit var audioManager: AudioManager
@@ -83,7 +99,14 @@ class TrackingService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "whereami:tracking")
             .apply { acquire() }
 
-        tts = TextToSpeech(this) { status ->
+    }
+
+    private fun createTts(engine: String) {
+        tts?.shutdown()
+        ttsEngine = engine
+        val ready = CompletableDeferred<Boolean>()
+        ttsReady = ready
+        tts = TextToSpeech(this, { status ->
             val ok = status == TextToSpeech.SUCCESS
             if (ok) {
                 tts?.language = Locale("th", "TH")
@@ -100,8 +123,8 @@ class TrackingService : Service() {
                     }
                 })
             }
-            ttsReady.complete(ok)
-        }
+            ready.complete(ok)
+        }, engine.ifEmpty { null })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,6 +143,8 @@ class TrackingService : Service() {
 
         loop?.cancel()
         previous = null
+        spokenAt = null
+        spokenSignature = null
         loop = scope.launch {
             delay(FIRST_DELAY_MS)
             while (true) {
@@ -151,15 +176,25 @@ class TrackingService : Service() {
 
     private suspend fun announce() {
         val location = currentLocation()
-        val text = if (location == null) {
-            "ไม่พบสัญญาณ GPS"
-        } else {
-            val enabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(PREF_DIRECTION, true)
-            val heading = if (enabled) headingOf(location) else null
-            buildDetailedLocationText(this, location, heading)
+        if (location == null) {
+            if (spokenSignature != "") speak("ไม่พบสัญญาณ GPS")
+            spokenSignature = ""
+            spokenAt = null
+            return
         }
-        speak(text)
+        val enabled = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_DIRECTION, true)
+        val report = buildDetailedLocationText(this, location, if (enabled) headingOf(location) else null)
+
+        // Speak again only after real movement to somewhere that reads differently
+        val last = spokenAt
+        val moved = last == null ||
+            last.distanceTo(location) >= maxOf(REPEAT_MOVE_M, location.accuracy)
+        if (moved && report.signature != spokenSignature) {
+            spokenAt = location
+            spokenSignature = report.signature
+            speak(report.text)
+        }
     }
 
     // Direction of travel; null when standing still or GPS is only drifting
@@ -179,7 +214,12 @@ class TrackingService : Service() {
     }
 
     private suspend fun speak(text: String) {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val engine = prefs.getString(PREF_ENGINE, "") ?: ""
+        if (tts == null || engine != ttsEngine) createTts(engine)
         if (!ttsReady.await()) return
+        tts?.setSpeechRate(prefs.getFloat(PREF_RATE, 1f))
+        tts?.setPitch(prefs.getFloat(PREF_PITCH, 1f))
         audioManager.requestAudioFocus(focusRequest)
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "location")
     }

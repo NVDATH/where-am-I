@@ -10,6 +10,7 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -17,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.SwipeToDismissBox
 import androidx.wear.compose.material.Text
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.LocationServices
@@ -45,7 +46,10 @@ private const val LOCATION_TIMEOUT_MS = 15_000L
 private const val LOCATION_MAX_AGE_MS = 10_000L
 private const val MIN_CLOSE_DELAY_MS = 8_000L
 private const val CLOSE_DELAY_PER_CHAR_MS = 150L
-private val INTERVAL_OPTIONS = listOf(0, 1, 2, 3, 5)
+
+private enum class Page(val parent: Page?) {
+    MAIN(null), INTERVAL(MAIN), SETTINGS(MAIN), SPEECH(SETTINGS), VOICE(SETTINGS)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,8 +73,11 @@ fun WhereAmIScreen() {
     var autoCloseJob by remember { mutableStateOf<Job?>(null) }
 
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-    var interval by remember { mutableStateOf(TrackingService.activeInterval) }
-    var announceDirection by remember { mutableStateOf(prefs.getBoolean(PREF_DIRECTION, true)) }
+    val interval = TrackingService.activeInterval
+    val isWatch = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_WATCH) }
+    var page by remember { mutableStateOf(Page.MAIN) }
+    var wasTracking by remember { mutableStateOf(false) }
+    var pendingInterval by remember { mutableStateOf(0) }
 
     fun speakOut(message: String, autoCloseAfter: Boolean = false) {
         statusText = message
@@ -82,7 +89,7 @@ fun WhereAmIScreen() {
             val closeDelay = maxOf(MIN_CLOSE_DELAY_MS, message.length * CLOSE_DELAY_PER_CHAR_MS)
             autoCloseJob = scope.launch {
                 delay(closeDelay)
-                (context as? Activity)?.finish()
+                if (page == Page.MAIN) (context as? Activity)?.finish()
             }
         }
     }
@@ -112,7 +119,7 @@ fun WhereAmIScreen() {
             .addOnSuccessListener { location ->
                 if (location != null) {
                     scope.launch {
-                        val resultText = buildDetailedLocationText(context, location)
+                        val resultText = buildDetailedLocationText(context, location).text
                         isLoading = false
                         speakOut(resultText, autoCloseAfter = true)
                     }
@@ -161,16 +168,15 @@ fun WhereAmIScreen() {
 
     fun applyInterval() {
         val intent = Intent(context, TrackingService::class.java)
-        if (interval == 0) {
+        val minutes = pendingInterval
+        TrackingService.activeInterval = minutes
+        if (minutes == 0) {
             context.stopService(intent)
-            TrackingService.activeInterval = 0
-            speakOut("ปิดการอัปเดตต่อเนื่องแล้ว")
         } else {
-            TrackingService.activeInterval = interval
             ContextCompat.startForegroundService(
-                context, intent.putExtra(TrackingService.EXTRA_INTERVAL, interval)
+                context, intent.putExtra(TrackingService.EXTRA_INTERVAL, minutes)
             )
-            speakOut("อัปเดตทุก $interval นาที")
+            speakOut("อัปเดตทุก $minutes นาที")
         }
     }
 
@@ -179,7 +185,7 @@ fun WhereAmIScreen() {
         ActivityResultContracts.RequestPermission()
     ) { applyInterval() }
 
-    fun cycleInterval() {
+    fun selectInterval(minutes: Int) {
         autoCloseJob?.cancel()
         val hasLocation = listOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
@@ -192,8 +198,9 @@ fun WhereAmIScreen() {
             return
         }
 
-        interval = INTERVAL_OPTIONS[(INTERVAL_OPTIONS.indexOf(TrackingService.activeInterval) + 1) % INTERVAL_OPTIONS.size]
-        if (interval != 0 && Build.VERSION.SDK_INT >= 33 &&
+        pendingInterval = minutes
+        page = Page.MAIN
+        if (minutes != 0 && Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -203,53 +210,84 @@ fun WhereAmIScreen() {
         }
     }
 
+    // Covers stopping from both the app and the notification
+    LaunchedEffect(interval) {
+        if (interval != 0) {
+            wasTracking = true
+            autoCloseJob?.cancel()
+        } else if (wasTracking) {
+            wasTracking = false
+            speakOut("ปิดการอัปเดตต่อเนื่องแล้ว", autoCloseAfter = true)
+        }
+    }
+
     LaunchedEffect(Unit) {
         checkPermissionAndFetch()
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 32.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = statusText,
-            color = Color.White,
-            fontSize = 18.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClickLabel = "ค้นหาตำแหน่งใหม่", role = Role.Button) {
-                    checkPermissionAndFetch()
+    fun open(target: Page) {
+        autoCloseJob?.cancel()
+        page = target
+    }
+
+    BackHandler(enabled = page != Page.MAIN) { page.parent?.let { open(it) } }
+
+    @Composable
+    fun PageContent(shown: Page) {
+        key(shown) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                when (shown) {
+                    Page.MAIN -> {
+                        Text(
+                            text = statusText,
+                            color = Color.White,
+                            fontSize = 18.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClickLabel = "ค้นหาตำแหน่งใหม่", role = Role.Button) {
+                                    checkPermissionAndFetch()
+                                }
+                        )
+                        if (isWatch) {
+                            val current = if (interval == 0) "ปิด" else "ทุก $interval นาที"
+                            SettingsButton("อัปเดต: $current") { open(Page.INTERVAL) }
+                        } else {
+                            IntervalPanel(interval, ::selectInterval)
+                        }
+                        SettingsButton("ตั้งค่า") { open(Page.SETTINGS) }
+                    }
+                    Page.INTERVAL -> IntervalPanel(interval, ::selectInterval)
+                    Page.SETTINGS -> {
+                        SettingsButton("ข้อความที่พูด") { open(Page.SPEECH) }
+                        SettingsButton("เสียง") { open(Page.VOICE) }
+                    }
+                    Page.SPEECH -> SpeechPanel()
+                    Page.VOICE -> VoicePanel()
                 }
-        )
-        Text(
-            text = if (interval == 0) "อัปเดตต่อเนื่อง: ปิด" else "อัปเดตต่อเนื่อง: ทุก $interval นาที",
-            color = Color.Yellow,
-            fontSize = 16.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClickLabel = "เปลี่ยนระยะเวลา", role = Role.Button) { cycleInterval() }
-                .padding(vertical = 12.dp)
-        )
-        Text(
-            text = if (announceDirection) "☑ บอกทิศทาง" else "☐ บอกทิศทาง",
-            color = Color.Yellow,
-            fontSize = 16.sp,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .toggleable(value = announceDirection, role = Role.Checkbox) {
-                    autoCloseJob?.cancel()
-                    announceDirection = it
-                    prefs.edit().putBoolean(PREF_DIRECTION, it).apply()
-                }
-                .padding(vertical = 12.dp)
-        )
+            }
+        }
+    }
+
+    if (isWatch) {
+        SwipeToDismissBox(
+            onDismissed = { page.parent?.let { open(it) } },
+            backgroundKey = page.parent ?: "none",
+            contentKey = page,
+            userSwipeEnabled = page != Page.MAIN
+        ) { isBackground ->
+            val shown = if (isBackground) page.parent else page
+            shown?.let { PageContent(it) }
+        }
+    } else {
+        PageContent(page)
     }
 }

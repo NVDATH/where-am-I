@@ -44,7 +44,9 @@ You do not need Android Studio installed locally to build this project.
 
 ## Continuous Updates
 
-Tap the update option to cycle through off, 1, 2, 3 and 5 minutes. While active, the app speaks with its own text-to-speech voice, also with the screen off, and does not close itself. Stop it from the same option or from the notification. Direction of travel is announced only while moving.
+Pick off, 1, 2, 3 or 5 minutes in the settings, which also offer the speech engine, rate and pitch used for these updates. While active, the app speaks with its own text-to-speech voice, also with the screen off, and does not close itself. Stop it from the same option or from the notification. Direction of travel is announced only while moving.
+
+During continuous updates the app speaks again only after you have moved and the nearby places or road have changed. The parts of the message can be chosen in the settings.
 
 ## Longdo API Key
 

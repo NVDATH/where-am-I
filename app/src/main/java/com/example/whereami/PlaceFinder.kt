@@ -14,7 +14,7 @@ import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val USER_AGENT = "WhereAmI/1.4 (+https://github.com/NVDATH/where-am-I)"
+private const val USER_AGENT = "WhereAmI/1.6 (+https://github.com/NVDATH/where-am-I)"
 private const val SEARCH_RADIUS_M = 50
 private const val LONGDO_RADIUS_M = 100
 private const val ACCURACY_WARNING_M = 30f
@@ -22,42 +22,56 @@ private const val NON_POI_PENALTY_M = 20f
 private const val DUPLICATE_RADIUS_M = 30f
 private const val MAX_PLACES = 2
 
+class Report(val text: String, val signature: String)
+
+private class RoadAddress(val road: String?, val area: List<String>, val province: String?)
+
 suspend fun buildDetailedLocationText(
     context: Context,
     location: Location,
     heading: String? = null
-): String = coroutineScope {
+): Report = coroutineScope {
+    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    fun on(key: String) = prefs.getBoolean(key, true)
     val lat = location.latitude
     val lon = location.longitude
     val place = async { findNearbyPlace(lat, lon) }
     val address = async { getAddressFromGeocoder(context, lat, lon) }
     val lookup = place.await()
-    val nearbyPlace = lookup.places
-    val roadAddress = address.await()
+    val found = lookup.places?.take(if (on(PREF_SECOND)) 2 else 1)
+    val road = address.await()
 
-    val text = when {
-        nearbyPlace != null && roadAddress != null -> "คุณอยู่ใกล้ $nearbyPlace $roadAddress"
-        nearbyPlace != null -> "คุณอยู่ใกล้ $nearbyPlace"
-        roadAddress != null -> "คุณอยู่ที่ $roadAddress"
-        else -> "ไม่พบชื่อสถานที่ พิกัดคือ ละติจูด ${formatCoordinate(lat)} ลองจิจูด ${formatCoordinate(lon)}"
+    val places = found?.joinToString(" และ ") {
+        if (on(PREF_DISTANCE)) "${it.name} ${it.distance.roundToInt()} เมตร" else it.name
+    }
+    val parts = mutableListOf<String>()
+    if (road != null) {
+        if (on(PREF_ROAD)) road.road?.let { parts.add(it) }
+        if (on(PREF_AREA)) parts.addAll(road.area)
+        if (on(PREF_PROVINCE)) road.province?.let { parts.add(it) }
     }
 
-    val warning = if (location.hasAccuracy() && location.accuracy > ACCURACY_WARNING_M) {
-        " ตำแหน่งอาจคลาดเคลื่อนประมาณ ${location.accuracy.roundToInt()} เมตร"
-    } else {
-        ""
+    val text = mutableListOf<String>()
+    if (places != null) text.add("ใกล้ $places")
+    if (parts.isNotEmpty()) text.add(parts.distinct().joinToString(" "))
+    if (text.isEmpty()) {
+        text.add("ละติจูด ${formatCoordinate(lat)} ลองจิจูด ${formatCoordinate(lon)}")
     }
+    heading?.let { text.add("มุ่ง$it") }
+    if (on(PREF_ACCURACY) && location.hasAccuracy() && location.accuracy > ACCURACY_WARNING_M) {
+        text.add("คลาดเคลื่อน ${location.accuracy.roundToInt()} เมตร")
+    }
+    if (found == null) text.add(lookup.status)
 
-    val direction = heading?.let { " กำลังมุ่งหน้าไปทาง$it" } ?: ""
-    // Source status is only useful when nothing was found
-    val status = if (nearbyPlace == null) " ${lookup.status}" else ""
-
-    "$text$direction$warning$status"
+    // Distances and order are left out so that GPS jitter does not count as a change
+    val names = found?.map { it.name }?.sorted().orEmpty()
+    val street = road?.road ?: road?.area?.firstOrNull()
+    Report(text.joinToString(" "), "$names|$street")
 }
 
 private fun formatCoordinate(value: Double): String = String.format(Locale.US, "%.4f", value)
 
-private data class PlaceLookup(val places: String?, val status: String)
+private data class PlaceLookup(val places: List<Candidate>?, val status: String)
 
 private class Candidate(
     val name: String,
@@ -81,14 +95,13 @@ private fun isSamePlace(a: Candidate, b: Candidate): Boolean {
         a.tags.any { it.equals(b.name, true) } || b.tags.any { it.equals(a.name, true) }
 }
 
-private fun describePlaces(candidates: List<Candidate>): String? {
+private fun describePlaces(candidates: List<Candidate>): List<Candidate>? {
     val picked = mutableListOf<Candidate>()
     for (candidate in candidates.sortedBy { it.score }) {
         if (picked.none { isSamePlace(it, candidate) }) picked.add(candidate)
         if (picked.size == MAX_PLACES) break
     }
-    if (picked.isEmpty()) return null
-    return picked.joinToString(" และ ") { "${it.name} ห่างประมาณ ${it.distance.roundToInt()} เมตร" }
+    return picked.ifEmpty { null }
 }
 
 private data class Response(val body: String?, val error: String?)
@@ -198,7 +211,7 @@ private fun searchOsm(lat: Double, lon: Double): PlaceLookup {
 }
 
 // Overpass returns elements ordered by ID, not by distance
-private fun pickNearestPlaces(json: JSONObject, lat: Double, lon: Double): String? {
+private fun pickNearestPlaces(json: JSONObject, lat: Double, lon: Double): List<Candidate>? {
     val elements = json.getJSONArray("elements")
     val candidates = mutableListOf<Candidate>()
 
@@ -233,28 +246,17 @@ private fun isPointOfInterest(tags: JSONObject): Boolean =
         listOf("amenity", "shop", "tourism", "office", "leisure", "public_transport", "railway")
             .any { tags.has(it) }
 
-suspend fun getAddressFromGeocoder(context: Context, lat: Double, lon: Double): String? {
+private suspend fun getAddressFromGeocoder(context: Context, lat: Double, lon: Double): RoadAddress? {
     return withContext(Dispatchers.IO) {
         try {
-            val geocoder = Geocoder(context, Locale("th", "TH"))
             @Suppress("DEPRECATION")
-            val addresses = geocoder.getFromLocation(lat, lon, 1)
-            if (!addresses.isNullOrEmpty()) {
-                val addr = addresses[0]
-                val parts = listOfNotNull(
-                    addr.thoroughfare?.takeUnless { it == "Unnamed Road" },
-                    addr.subLocality,
-                    addr.locality,
-                    addr.adminArea
-                ).distinct()
-
-                if (parts.isNotEmpty()) {
-                    parts.joinToString(" ")
-                } else {
-                    addr.getAddressLine(0)
-                }
-            } else {
-                null
+            val addr = Geocoder(context, Locale("th", "TH")).getFromLocation(lat, lon, 1)?.firstOrNull()
+            addr?.let {
+                RoadAddress(
+                    it.thoroughfare?.takeUnless { name -> name == "Unnamed Road" },
+                    listOfNotNull(it.subLocality, it.locality),
+                    it.adminArea
+                )
             }
         } catch (e: Exception) {
             null
